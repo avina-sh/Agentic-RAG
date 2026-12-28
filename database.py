@@ -294,7 +294,14 @@ def hybrid_search_with_rerank(query,k=4,fetch_k=10,alpha=0.5):
 
     fused.sort(key=lambda x : x[0],reverse=True)
 
-    fused_docs=[doc for _,doc in fused[:fetch_k]]
+    seen, unique_docs = set(), []
+    
+    for _, doc in fused:
+        key = " ".join(doc.page_content.split())
+        if key not in seen:
+            seen.add(key)
+            unique_docs.append(doc)
+    fused_docs = unique_docs[:fetch_k]
 
     reranker=get_reranker()
 

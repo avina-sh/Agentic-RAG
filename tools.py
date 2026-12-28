@@ -17,7 +17,8 @@ llm = ChatOpenAI(
 
 web_search=TavilySearch(
     max_results=5,
-    topic="general",
+    topic="news",
+    time_range="year",
     include_answer=True,
     include_raw_content=False
 )

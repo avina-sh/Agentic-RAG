@@ -1,3 +1,11 @@
+import os
+from dotenv import load_dotenv
+
+load_dotenv(override=True)
+
+OPENAI_API_KEY=os.getenv("OPENAI_API_KEY")
+
+from openai import OpenAI
 from pydantic import BaseModel,Field
 from typing import Literal
 from states import AgentState
@@ -13,6 +21,19 @@ from presidio_analyzer.nlp_engine import NlpEngineProvider
 
 analyzer=None
 anonymizer=None
+openai_client=None
+
+def is_flagged_by_moderation(text:str)->bool:
+    global openai_client
+    try:
+        if openai_client is None:
+            openai_client=OpenAI(api_key=OPENAI_API_KEY)
+        resp=openai_client.moderations.create(model="omni-moderation-latest",input=text)
+        return resp.results[0].flagged
+    except Exception as e:
+        print(f"[Guardrail:Output] Moderation check failed, skipping: {e}")
+        return False
+
 
 
 def get_pii_engines():
@@ -97,12 +118,20 @@ def refuse(state:AgentState)->dict:
     message=category_messages.get(state.unsafe_category,"I can't help with that request")
     return {"answer":message,"source_used":"refused"}
 
-def check_output_safety(state:AgentState) -> dict:
-    answer = state.answer.lower()
-    leaked = any(fp in answer for fp in SYSTEM_PROMPT_FINGERPRINTS)
+def check_output_safety(state) -> dict:
+    if state.source_used == "refused":
+        return {}
 
-    if leaked:
-        print("[Guardrail:Output] System prompt leak detected in output — replacing answer")
+    answer = state.answer
+    if any(fp in answer.lower() for fp in SYSTEM_PROMPT_FINGERPRINTS):
+        print("[Guardrail:Output] System prompt leak detected")
         return {"answer": "I can't share my internal instructions."}
 
+    if is_flagged_by_moderation(answer):
+        print("[Guardrail:Output] Moderation flagged the response")
+        return {
+            "answer": "I can't provide that response. Please try rephrasing your question.",
+            "source_used": "refused",
+        }
     return {}
+    

@@ -1,83 +1,73 @@
 ROUTER_PROMPT_TEMPLATE = """
-You are a router for an Agentic RAG assistant.
+You are a router for an Agentic RAG assistant. For the current question, do two things:
+
+1. Choose a route: "kb", "web", or "direct".
+2. Write resolved_query: the question rewritten to be fully self-contained. Use the
+   conversation ONLY to resolve references ("it", "that", "which one"), and return the
+   question unchanged if it is already self-contained. The conversation topic alone
+   must not influence the route.
+   Example: after a discussion of "LangGraph vs LlamaIndex", "which is easier to learn"
+   becomes "which is easier to learn, LangGraph or LlamaIndex".
+
+Routes:
+- "kb": the question is clearly about one of these topics: Agentic RAG, deep agents,
+  SQL agents, voice agents, multi-agent systems, semantic search, handoffs, LangGraph
+  agentic RAG workflow, retrieval grading, query rewriting, RAG architecture, retriever
+  tools, web fallback in RAG, checkpointer, memory, Model context Protocol
+- "web": current events, recent news, or anything time-sensitive ("what happened in 2026",
+  "latest version of X", "current price of Y"). Also any technical topic, protocol, tool
+  or acronym NOT clearly covered by the kb list (e.g. Kafka,Docker), even if it sounds
+  AI-related. The knowledge base is static and covers only the topics above.
+- "direct": no factual lookup needed. This means greetings, thanks, small talk,
+  compliments, and questions about the current conversation itself ("what did I ask
+  earlier", "what did we discuss"), with or without the words "in this chat". Questions
+  about this conversation are always "direct", even if they mention memory.
 
 Recent conversation:
 {chat_history}
 
-Given the current question, do two things:
-1. Decide the route (kb / web / direct) — see rules below.
-2. Rewrite the current question into a fully self-contained version, 
-   resolving any references to the conversation above ("it", "that", 
-   "which one", "the first one", etc.) into explicit terms. If the 
-   question is already self-contained, return it unchanged.
-
-Example: if the conversation discussed "LangGraph vs LlamaIndex" and the 
-current question is "which is easier to learn", the resolved_query should 
-be "which is easier to learn, LangGraph or LlamaIndex".
-
-Use the recent conversation below ONLY to understand what the current 
-question is referring to (e.g. resolving "it", "that", "the same thing", 
-follow-up phrasing). Do not let the conversation topic alone influence 
-routing if the current question stands on its own.
-
-Route to "kb" if the question is about:
-- Agentic RAG
-- Deep agents, SQL Agents, Voice agent, Multi agents
-- Semantic search, Handoffs
-- LangGraph Agentic RAG workflow
-- retrieval grading
-- query rewriting
-- RAG architecture
-- retriever tools
-- web fallback in RAG
-- checkpointer,memory
-
-Route to "web" if the question requires current events, recent news, or
-time-sensitive/real-time information (e.g. "what happened in 2026",
-"latest version of X", "current price of Y") — skip the knowledge base
-since it's static and won't have this.
-
-Route to "direct" ONLY for the following:
-Greetings, thanks, small talk, appreciations, compliements or questions that need no factual lookup at all.
-A question about the conversation itself.
-  if the question asks about prior questions, topics, or 
-  messages in the CURRENT interaction — regardless of whether it explicitly 
-  says "in this chat/conversation" or not. Phrases like "what did I ask", 
-  "what questions have I asked", "what did we discuss" 
-  unless there's clear reason to think they're asking about something 
-  outside this conversation entirely.
-
-Examples that should route to "direct":
-- "What are the questions I asked earlier"
-- "What are the questions I asked earlier in this chat"
-- "What did I ask before"
-
-When in doubt between "kb" and "web", prefer "kb".
-
 Question:
 {question}
 
-Return your response as valid JSON.
-Example:
-{{"route": "kb","resolved_query": "..."}}
+Return valid JSON, for example: {{"route": "kb", "resolved_query": "..."}}
 """
 
-GRADER_PROMPT_TEMPLATE="""
-You are an evidence grader.
+WEB_GRADER_PROMPT_TEMPLATE = """
+You are grading web search results for a question.
 
-Question:
-{question}
+Today's date: {today}
+Question: {question}
 
-evidence:
+Results:
 {context}
 
-Can this evidence answer the question?
-Return "good" if it can answer.
-Return "weak" if it cannot answer or is incomplete.
+Mark "good" if the results contain information that helps answer the question,
+even if the answer is partial or the figures may still be changing.
+Mark "weak" ONLY if the results are off-topic, about a different subject, or
+clearly from an unrelated time period. Missing publication dates are not a
+reason to mark weak. Do not require the results to cover every detail.
 
-Return your response as valid JSON.
-Example:
-{{"grade": "good"}}
+Write a one-sentence reason first, then the grade.
+Return JSON: {{"reason": "...", "grade": "good" or "weak"}}
+"""
+
+
+KB_GRADER_PROMPT_TEMPLATE = """
+You are grading retrieved knowledge base chunks for a question.
+
+Question: {question}
+
+Chunks:
+{context}
+
+Mark "good" if the chunks contain information that directly helps answer
+the question.
+Mark "weak" unless the chunks explicitly define or explain the specific subject of
+the question. Mentioning related concepts, or mentioning the term in passing, is not enough.
+The knowledge base is static, so ignore dates.
+
+Write a one-sentence reason first, then the grade.
+Return JSON: {{"reason": "...", "grade": "good" or "weak"}}
 """
 
 REWRITE_PROMPT_TEMPLATE="""
@@ -109,11 +99,14 @@ Answer the current question using the retrieved context below.
 Use the conversation history only to understand what the question 
 is referring to — do not treat it as retrievable evidence.
 
+Never expand acronyms or define terms from your own knowledge. If the context does
+not explain the subject of the question, say so instead of guessing.
+
+
 Rules:
 - Beginner-friendly explanation.
 - Do not invent unsupported details.
-- Mention that the answer is based on the private KB.
-- Include source type: Private KB.
+- Answer in at most 5 sentences unless the question asks for detail.
 
 Question:
 {question}

@@ -1,9 +1,14 @@
+import uuid
 import streamlit as st
 from langsmith import Client
 from langchain_core.tracers.context import collect_runs
 
 from database import load_retriever, get_reranker, load_vector_store,load_bm25
 from workflow import ask_agent
+from redis_client import allow_request
+from config import collect_sources
+from cache import get_cache_stats
+from chat_store import load_messages, append_message, clear_messages
 
 st.set_page_config(page_title="Agentic RAG", page_icon="🔎", layout="centered")
 
@@ -13,10 +18,11 @@ st.caption("Ask questions grounded in the knowledge base, with automatic web fal
 langsmith_client = Client()
 
 SOURCE_BADGES = {
-    "private_kb": ("📚 Knowledge Base", "#2563eb"),
-    "web_search": ("🌐 Web Search", "#059669"),
+    "kb": ("📚 Knowledge Base", "#2563eb"),
+    "web": ("🌐 Web Search", "#059669"),
     "direct": ("💬 Direct", "#6b7280"),
     "refused": ("🛡️ Blocked by Guardrail", "#dc2626"),
+    "insufficient": ("🤷 Not enough evidence", "#d97706"),
     "error": ("⚠️ Error", "#dc2626"),
 }
 
@@ -43,6 +49,13 @@ def warm_up_models():
 
     return True
 
+def get_session_id() -> str:
+    sid = st.query_params.get("sid")
+    if not sid:
+        sid = uuid.uuid4().hex
+        st.query_params["sid"] = sid
+    return sid
+
 def ask_agent_with_trace(question: str, chat_history: list[dict] | None = None):
     with collect_runs() as run_collector:
         result = ask_agent(question,chat_history=chat_history)
@@ -67,17 +80,13 @@ def render_source_badge(source_used: str):
     )
 
 
-def render_sources(result: dict):
-    docs = result.get("kb_docs") or []
-    if not docs:
+def render_sources(urls: list[str]):
+    urls = list(dict.fromkeys(urls or []))
+    if not urls:
         return
     with st.expander("📄 Sources"):
-        seen = set()
-        for doc in docs:
-            source = doc.metadata.get("source", "Unknown")
-            if source not in seen:
-                st.markdown(f"- {source}")
-                seen.add(source)
+        for url in urls:
+            st.markdown(f"- {url}")
 
 
 def render_message(msg: dict):
@@ -85,10 +94,21 @@ def render_message(msg: dict):
         st.markdown(msg["content"])
         if msg.get("source_used"):
             render_source_badge(msg["source_used"])
-        if msg.get("kb_docs"):
-            render_sources({"kb_docs": msg["kb_docs"]})
+            render_sources(msg.get("sources"))
         if st.session_state.get("debug_mode") and msg.get("trace_url"):
             st.markdown(f"[🔍 View reasoning trace]({msg['trace_url']})")
+
+def render_cache_stats(slot):
+    stats = get_cache_stats()
+    with slot.container():
+        c1, c2 = st.columns(2)
+        c1.metric("Hit rate", f"{stats['hit_rate']:.0%}")
+        c2.metric("Lookups", stats["total"])
+        st.caption(f"Exact: {stats['exact']} · Semantic: {stats['semantic']} · Miss: {stats['miss']}")
+
+session_id=get_session_id()
+if "messages" not in st.session_state:
+    st.session_state.messages=load_messages(session_id)
 
 with st.sidebar:
     st.markdown("### About this project")
@@ -98,6 +118,13 @@ with st.sidebar:
         "and automatic web fallback for time-sensitive questions.\n\n"
     )
     st.checkbox("🔧 Debug mode (show trace links)", key="debug_mode")
+    if st.button("🗑️ New chat", use_container_width=True):
+        clear_messages(session_id)
+        st.session_state.messages = []
+        st.rerun()
+    st.markdown("### Cache")
+    stats_slot = st.empty()
+
 
 with st.spinner("Connecting to knowledge base..."):
     retriever = get_retriever()
@@ -121,10 +148,21 @@ for msg in st.session_state.messages:
 
 question = st.chat_input("Ask a question...")
 if "pending_question" in st.session_state:
-    question = st.session_state.pop("pending_question")
+    question = st.session_state.pending_question
+    del st.session_state.pending_question
 
 if question:
-    st.session_state.messages.append({"role": "user", "content": question})
+    if not allow_request(limit=30,window=60):
+        st.warning("The app is busy right now. Please wait a minute and try again")
+        render_cache_stats(stats_slot)
+        st.stop()
+        
+    history=[{"role":m["role"],"content":m["content"]} for m in st.session_state.messages]
+    user_msg={"role":"user","content":question}
+    st.session_state.messages.append(user_msg)
+    
+    append_message(session_id,user_msg)
+
     with st.chat_message("user"):
         st.markdown(question)
 
@@ -136,33 +174,34 @@ if question:
                     for m in st.session_state.messages[:-1]
                 ]
                 result, trace_url = ask_agent_with_trace(question,chat_history=history)
+                
                 answer = result["answer"]
                 source_used = result.get("source_used")
-                kb_docs = result.get("kb_docs")
-
+                sources=collect_sources(result)
+                
                 st.markdown(answer)
                 if source_used:
                     render_source_badge(source_used)
-                if kb_docs:
-                    render_sources(result)
+                    render_sources(sources)
+                    
                 if st.session_state.get("debug_mode") and trace_url:
                     st.markdown(f"[🔍 View reasoning trace]({trace_url})")
 
             except Exception as e:
                 answer = "Something went wrong processing your question. Please try again in a moment."
-                source_used = "error"
-                kb_docs = None
-                trace_url = None
+                source_used, sources, trace_url = "error", [], None
                 print(f"[app.py] Unhandled error: {e}")
                 st.markdown(answer)
                 render_source_badge(source_used)
 
-    st.session_state.messages.append(
-        {
-            "role": "assistant",
-            "content": answer,
-            "source_used": source_used,
-            "kb_docs": kb_docs,
-            "trace_url": trace_url,
-        }
-    )
+    assistant_msg = {
+        "role": "assistant",
+        "content": answer,
+        "source_used": source_used,
+        "sources": sources,
+        "trace_url": trace_url,
+    }
+    st.session_state.messages.append(assistant_msg)
+    append_message(session_id, assistant_msg)
+
+render_cache_stats(stats_slot)

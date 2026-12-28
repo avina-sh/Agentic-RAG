@@ -15,8 +15,8 @@
     },
     {
         "id": "kb-003",
-        "question": "What happens when retrieved documents are considered irrelevant in the agentic RAG workflow?",
-        "ground_truth": "The question is rewritten into a clearer search query and the agent attempts retrieval again instead of generating an answer from irrelevant context.",
+        "question": "Explain MCP architecture?",
+        "ground_truth": "MCP follows a client-server architecture where an MCP host — an AI application like Claude Code or Claude Desktop — establishes connections to one or more MCP servers. The MCP host accomplishes this by creating one MCP client for each MCP server. Each MCP client maintains a dedicated connection with its corresponding MCP server.",
         "expected_source": "kb",
         "type": "kb"
     },
@@ -193,8 +193,8 @@
 
     {
         "id": "kb-027",
-        "question": "Why is document chunking important when building a knowledge base?",
-        "ground_truth": "Chunking breaks documents into smaller passages that can be embedded and retrieved individually, making relevant information easier to locate.",
+        "question": "What is Model Context Protocol",
+        "ground_truth": "MCP (Model Context Protocol) is an open-source standard for connecting AI applications to external systems.",
         "expected_source": "kb",
         "type": "kb"
     },
@@ -252,8 +252,8 @@
     },
     {
         "id": "kb-035",
-        "question": "How is a handoff different from a subagent call?",
-        "ground_truth": "A handoff transfers control of the conversation to another specialized agent, whereas a subagent is typically invoked by a main agent to perform a delegated task and return its result.",
+        "question": "What is skills guided retrieval?",
+        "ground_truth": "The user asks a question. The agent loads a relevant skill that describes how to search your corpus (which index to use, query formulation, citation format). The agent calls your retrieval tool following that guidance, then synthesizes an answer.",
         "expected_source": "kb",
         "type": "kb"
     },

@@ -13,7 +13,7 @@ def load_golden_set(path="evals/golden_set.json"):
 
 def run_agent_timed(question:str):
     start=time.perf_counter()
-    result=ask_agent(question)
+    result=ask_agent(question,use_cache)
     elapsed=time.perf_counter()-start
     return result,elapsed
 

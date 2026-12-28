@@ -4,12 +4,14 @@ from typing import Literal
 from states import RouteDecision,EvidenceGrade,AgentState
 from langgraph.graph import StateGraph,START,END
 from tools import llm,web_search
-from prompts import ROUTER_PROMPT_TEMPLATE,GRADER_PROMPT_TEMPLATE,REWRITE_PROMPT_TEMPLATE,PRIVATE_KB_PROMPT_TEMPLATE,WEB_SEARCH_PROMPT_TEMPLATE,DIRECT_ANSWER_PROMPT_TEMPLATE
+from prompts import ROUTER_PROMPT_TEMPLATE,KB_GRADER_PROMPT_TEMPLATE,WEB_GRADER_PROMPT_TEMPLATE,REWRITE_PROMPT_TEMPLATE,PRIVATE_KB_PROMPT_TEMPLATE,WEB_SEARCH_PROMPT_TEMPLATE,DIRECT_ANSWER_PROMPT_TEMPLATE
 from database import load_retriever
-from config import MAX_RETRIES,format_history
+from config import MAX_RETRIES,format_history,today_str,extract_urls
 from guardrails import check_input_safety, decide_safety, refuse, check_output_safety,redact_pii
 from cache import get_cached_answer, store_in_cache
 from fallback import with_retry
+
+KB_MIN_RERANK_SCORE = 0.0
 
 load_dotenv(override=True)
 
@@ -62,6 +64,7 @@ def route_question(state:AgentState):
 
     return {
         "current_query":resolved_query,
+        "resolved_query":resolved_query,
         "source_used":route
     }
 
@@ -92,15 +95,22 @@ def grade_kb_evidence(state:AgentState):
         for doc in state.kb_docs
     )
 
-    GRADER_PROMPT=GRADER_PROMPT_TEMPLATE.format(question=question,context=context)
+    KB_GRADER_PROMPT=KB_GRADER_PROMPT_TEMPLATE.format(question=question,context=context)
+
+    docs = state.kb_docs
+    top = max((d.metadata.get("reranker_score", -99) for d in docs), default=-99)
+    print(f"[KB Grader] top reranker score = {top:.2f}")
+    if top < KB_MIN_RERANK_SCORE:
+        return {"kb_grade": "weak"}
 
     try:
-        grade=safe_grader_call(GRADER_PROMPT)
+        grade=safe_grader_call(KB_GRADER_PROMPT)
     except Exception as e:
         print(f"[grade_kb_evidence] Failed after retries: {e}")
         grade = "weak" 
 
     print("[KB Grader]", grade.grade)
+    
     return {"kb_grade": grade.grade}
 
 
@@ -144,7 +154,9 @@ def search_web(state:AgentState):
 
     return {
         "web_results": web_text,
+        "web_sources":extract_urls(results),
         "source_used": "web",
+        "kb_docs":[]
     }
 
 
@@ -152,10 +164,10 @@ def grade_web_evidence(state: AgentState):
     question=state.current_query
     web_results = state.web_results
 
-    GRADER_PROMPT=GRADER_PROMPT_TEMPLATE.format(question=question,context=web_results)
+    WEB_GRADER_PROMPT=WEB_GRADER_PROMPT_TEMPLATE.format(question=question,today=today_str(),context=web_results)
 
     try:
-        grade=safe_grader_call(GRADER_PROMPT)
+        grade=safe_grader_call(WEB_GRADER_PROMPT)
     except Exception as e:
         print(f"[grade_web_evidence] Failed after retries: {e}")
         grade = "weak"
@@ -216,7 +228,7 @@ def generate_from_kb(state:AgentState):
 
     return {
         "answer":answer,
-        "source_used":"private_kb"
+        "source_used":"kb"
     }
 
 
@@ -239,7 +251,7 @@ def generate_from_web(state: AgentState):
 
     return {
         "answer": answer,
-        "source_used": "web_search",
+        "source_used": "web",
     }
 
 def direct_answer(state: AgentState):
@@ -270,8 +282,27 @@ def answer_insufficient(state: AgentState):
 
     return {
         "answer": answer,
-        "source_used": "insufficient_evidence",
+        "source_used": "insufficient",
+        "kb_docs":[]
     }
+
+def cache_lookup(state:AgentState):
+    if not state.chat_history or state.source_used=="direct":
+        return {}
+    cached=get_cached_answer(state.resolved_query)
+    if cached:
+        return {
+            "answer":cached["answer"],
+            "source_used":cached["source_used"],
+            "kb_docs":cached["kb_docs"],
+            "web_sources":cached["web_sources"]
+        }
+    return {}
+
+def route_after_cache(state:AgentState):
+    if state.answer:
+        return "hit"
+    return route_after_router(state)
 
 workflow=StateGraph(AgentState)
 
@@ -289,6 +320,7 @@ workflow.add_node("generate_from_kb", generate_from_kb)
 workflow.add_node("generate_from_web", generate_from_web)
 workflow.add_node("direct_answer", direct_answer)
 workflow.add_node("answer_insufficient", answer_insufficient)
+workflow.add_node("cache_lookup",cache_lookup)
 
 workflow.add_edge(START, "check_input_safety")
 
@@ -302,14 +334,16 @@ workflow.add_conditional_edges(
 )
 
 workflow.add_edge("check_pii","route_question")
+workflow.add_edge("route_question", "cache_lookup")
 
 workflow.add_conditional_edges(
-    "route_question",
-    route_after_router,
+    "cache_lookup",
+    route_after_cache,
     {
-        "retrieve_kb":"retrieve_kb",
-        "search_web":"search_web",
-        "direct_answer":"direct_answer",
+        "hit": END,
+        "retrieve_kb": "retrieve_kb",
+        "search_web": "search_web",
+        "direct_answer": "direct_answer",
     },
 )
 
@@ -365,6 +399,7 @@ def ask_agent(question:str,chat_history:list[dict]=None):
         "kb_docs":[],
         "chat_history":chat_history or [],
         "web_results":"",
+        "web_sources":[],
         "kb_grade":"",
         "web_grade":"",
         "answer":"",
@@ -373,9 +408,13 @@ def ask_agent(question:str,chat_history:list[dict]=None):
     }
 
     result = graph.invoke(initial_state)
+    print(f"[Cache] source_used={result.get('source_used')!r}")
 
-    if not chat_history:
-        store_in_cache(question,result)
+    if result.get("source_used") in ("kb","web"):
+        key=result.get("resolved_query") or question
+        store_in_cache(key,result)
+        if not chat_history and key!=question:
+            store_in_cache(question,result)
 
     print("\n" + "=" * 90)
     print("QUESTION:")

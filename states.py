@@ -15,6 +15,7 @@ class RouteDecision(BaseModel):
     )
 
 class EvidenceGrade(BaseModel):
+    reason:str
     grade:Literal["good","weak"]=Field(
         description="good means evidence can answer the question, weak means not enough evidence."
     )
@@ -22,7 +23,9 @@ class EvidenceGrade(BaseModel):
 class AgentState(BaseModel):
     question:str
     current_query:str
+    resolved_query:str=""
     kb_docs:List[Document]
+    web_sources: list[str] = []
     chat_history:List[dict]=[]
     web_results:str
     kb_grade:str
@@ -30,5 +33,5 @@ class AgentState(BaseModel):
     answer:str
     is_unsafe:bool=False
     unsafe_category:str="None"
-    source_used:str
+    source_used: Literal["", "kb", "web", "direct", "refused", "error","insufficient"] = ""
     retry_count:int=0
